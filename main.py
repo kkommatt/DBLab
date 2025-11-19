@@ -1,15 +1,14 @@
 import matplotlib.pyplot as plt
 
-# Налаштування хеш-файлу
-SPACE_SIZE = 100000  # простір ключів
-FILE_SIZE = 5000  # кількість слотів у "файлі зберігання"
-REAL_RECORDS = 1000  # реальні записи (очікувано)
+MAIN_SIZE = 5000  # Розмір основної області
+OVERFLOW_SIZE = 1000  # Розмір області переповнення
+TOTAL_SIZE = MAIN_SIZE + OVERFLOW_SIZE
 PRIME_DIVISOR = 4999  # дільник для хешування
-OVERFLOW_LIMIT = 500  # обсяг області переповнення
 
-# Основна таблиця та зона переповнення
-main_area = [None] * FILE_SIZE
-overflow_area = []
+file_storage = [None] * TOTAL_SIZE
+
+# Курсор, який вказує на перше вільне місце в зоні переповнення
+next_overflow_index = MAIN_SIZE
 
 
 # Хеш-функція (метод ділення)
@@ -17,76 +16,89 @@ def hash_func(key: int) -> int:
     return key % PRIME_DIVISOR
 
 
-# INSERT: додає запис у хеш-таблицю
+# INSERT: Вставка запису
 def insert_record(key: int, data: str):
-    index = hash_func(key)
-    if main_area[index] is None:
-        main_area[index] = (key, data)
+    global next_overflow_index
+    home_addr = hash_func(key)
+    if file_storage[home_addr] is None:
+        file_storage[home_addr] = (key, data)
     else:
-        # Колізія -> область переповнення
-        overflow_area.append((key, data))
+        # 3. Колізія! Пишемо в зону переповнення (в кінець файлу)
+        if next_overflow_index < TOTAL_SIZE:
+            file_storage[next_overflow_index] = (key, data)
+            next_overflow_index += 1
+        else:
+            print(f"Файл переповнений повністю! Немає місця для {key}")
 
 
 # SELECT: пошук запису
 def select_record(key: int):
-    index = hash_func(key)
-    if main_area[index] and main_area[index][0] == key:
-        return main_area[index][1]
-    # шукати в зоні переповнення
-    for k, v in overflow_area:
-        if k == key:
-            return v
+    home_addr = hash_func(key)
+
+    record = file_storage[home_addr]
+    if record and record[0] == key:
+        return record[1]
+
+    # Шукаємо від початку зони переповнення до поточного заповнення
+    for i in range(MAIN_SIZE, next_overflow_index):
+        record = file_storage[i]
+        if record and record[0] == key:
+            return record[1]
+
     return None
 
 
-# DELETE: логічне видалення запису
+# DELETE: логічне видалення
 def delete_record(key: int):
-    index = hash_func(key)
-    if main_area[index] and main_area[index][0] == key:
-        main_area[index] = None
+    home_addr = hash_func(key)
+
+    if file_storage[home_addr] and file_storage[home_addr][0] == key:
+        file_storage[home_addr] = None
         return True
-    for i, (k, _) in enumerate(overflow_area):
-        if k == key:
-            del overflow_area[i]
+
+    # Етап 2: Пошук у зоні переповнення
+    for i in range(MAIN_SIZE, next_overflow_index):
+        if file_storage[i] and file_storage[i][0] == key:
+            file_storage[i] = None  # Логічне видалення (slot стає пустим)
             return True
     return False
 
 
-# Аналіз зон щільного заповнення
+# Аналіз щільності
 def analyze_density(window=100, threshold=0.55):
-    filled = [1 if rec is not None else 0 for rec in main_area]
+    # Беремо тільки основну область для аналізу "гарячих зон" хешування
+    main_part = file_storage[:MAIN_SIZE]
+    filled = [1 if rec is not None else 0 for rec in main_part]
 
-    # Розрахунок щільності по блоках
     density = []
     for i in range(0, len(filled), window):
         block = filled[i:i + window]
-        block_density = sum(block) / len(block)  # враховує короткі останні блоки
+        if not block: continue
+        block_density = sum(block) / len(block)
         density.append(block_density)
 
-    # Пошук зон щільності
     zones = []
     start = None
     for i, d in enumerate(density):
         if d > threshold and start is None:
             start = i * window
         elif (d <= threshold or i == len(density) - 1) and start is not None:
-            end = (i + 1) * window if d > threshold else i * window
-            zones.append((start, min(end, len(filled))))
+            end = (i + 1) * window
+            zones.append((start, min(end, MAIN_SIZE)))
             start = None
 
-    # Вивід зон
+    print("\nЗони щільного заповнення (Main Area):")
     if zones:
-        print("\n🔍 Зони щільного заповнення:")
         for z in zones:
             print(f"  від {z[0]} до {z[1]} (щільність ≥ {threshold})")
     else:
-        print("\n🔍 Зони щільного заповнення не знайдено")
+        print("  Не виявлено")
 
     # Візуалізація
     plt.figure(figsize=(10, 4))
     plt.plot(density, marker='o', label="Щільність (0-1)")
     plt.axhline(threshold, color='r', linestyle='--', label=f'Поріг {threshold}')
-    plt.title("Щільність заповнення блоків у хеш-файлі")
+    plt.title("Щільність заповнення основної області файлу")
     plt.xlabel(f"Номер блоку (по {window} записів)")
     plt.ylabel("Щільність")
     plt.grid(True)
@@ -96,36 +108,39 @@ def analyze_density(window=100, threshold=0.55):
 
 # Основний цикл: обробка команд з файлу
 def process_commands(filename="commands.txt"):
-    with open(filename, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
+    try:
+        with open(filename, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line: continue
 
-            parts = line.split('/')
-            cmd = parts[0].lower()
-            key = int(parts[1])
+                parts = line.split('/')
+                cmd = parts[0].lower()
 
-            if cmd == 'insert' and len(parts) > 2:
-                data = parts[2]
-                insert_record(key, data)
-            elif cmd == 'select':
-                result = select_record(key)
-                if result:
-                    print(f"SELECT {key} → {result}")
-            elif cmd == 'delete':
-                success = delete_record(key)
-                if success:
-                    print(f"DELETE {key} → успішно")
-            else:
-                print(f"⚠️ Невідома команда: {line}")
+                if len(parts) < 2: continue
+                key = int(parts[1])
+
+                if cmd == 'insert' and len(parts) > 2:
+                    insert_record(key, parts[2])
+                elif cmd == 'select':
+                    res = select_record(key)
+                    if res: print(f"SELECT {key} → {res}")
+                elif cmd == 'delete':
+                    if delete_record(key):
+                        print(f"DELETE {key} → успішно")
+    except FileNotFoundError:
+        print("Файл commands.txt не знайдено!")
 
 
 if __name__ == "__main__":
     print("=== МОДЕЛЬ BERKELEY DB: HospitalDB ===")
     process_commands("commands.txt")
 
-    print(f"\n📊 Основний файл заповнений на {sum(r is not None for r in main_area)} записів")
-    print(f"📦 Область переповнення: {len([r for r in overflow_area if r is not None])} записів")
+    main_cnt = sum(1 for x in file_storage[:MAIN_SIZE] if x is not None)
+    overflow_cnt = sum(1 for x in file_storage[MAIN_SIZE:] if x is not None)
+
+    print(f"\n📊 Статистика файлу:")
+    print(f"   Основна область (0-{MAIN_SIZE - 1}): {main_cnt} записів")
+    print(f"   Область переповнення ({MAIN_SIZE}-{TOTAL_SIZE - 1}): {overflow_cnt} записів")
 
     analyze_density()
